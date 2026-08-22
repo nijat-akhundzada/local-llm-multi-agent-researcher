@@ -1,83 +1,90 @@
-from src.agents.agents import (
-    build_reader_agent,
-    build_search_agent,
-    critic_chain,
-    writer_chain,
-)
+"""Orchestration for search, reading, writing, and review."""
+
+from collections.abc import Callable
+from typing import TypedDict
+
+from src.agents.agents import build_critic_chain, build_writer_chain
+from src.tools.tools import scrape_url, search_web
+
+MAX_RESEARCH_CHARS = 12_000
 
 
-def run_research_pipeline(topic: str) -> dict:
+class ResearchSource(TypedDict):
+    title: str
+    url: str
+    snippet: str
+    content: str
+    error: str | None
 
-    state = {}
 
-    # search agent working
-    print("\n" + " =" * 50)
-    print("step 1 - search agent is working ...")
-    print("=" * 50)
+class ResearchState(TypedDict):
+    topic: str
+    sources: list[ResearchSource]
+    report: str
+    feedback: str
 
-    search_agent = build_search_agent()
-    search_result = search_agent.invoke(
-        {
-            "messages": [
-                (
-                    "user",
-                    f"Find recent, reliable and detailed information about: {topic}",
-                )
-            ]
+
+def collect_sources(
+    topic: str,
+    max_sources: int = 3,
+    *,
+    search: Callable[[str, int], list[dict[str, str]]] = search_web,
+    scrape: Callable[[str], str] = scrape_url,
+) -> list[ResearchSource]:
+    """Search for a topic and read up to ``max_sources`` results."""
+    if not topic.strip():
+        raise ValueError("Topic cannot be empty")
+    if max_sources < 1:
+        raise ValueError("max_sources must be at least 1")
+
+    sources: list[ResearchSource] = []
+    for result in search(topic, max_sources):
+        source: ResearchSource = {
+            "title": result["title"],
+            "url": result["url"],
+            "snippet": result["snippet"],
+            "content": "",
+            "error": None,
         }
-    )
-    state["search_results"] = search_result["messages"][-1].content
+        try:
+            source["content"] = scrape(source["url"])
+        # A bad page or extractor must not discard the remaining search results.
+        except Exception as exc:  # noqa: BLE001
+            source["error"] = str(exc)
+        sources.append(source)
+    return sources
 
-    print("\n search result ", state["search_results"])
 
-    # step 2 - reader agent
-    print("\n" + " =" * 50)
-    print("step 2 - Reader agent is scraping top resources ...")
-    print("=" * 50)
+def format_research(sources: list[ResearchSource]) -> str:
+    """Format structured sources into evidence for the writer chain."""
+    sections = []
+    per_source_limit = max(1, MAX_RESEARCH_CHARS // max(1, len(sources)))
+    for index, source in enumerate(sources, start=1):
+        content = (source["content"] or source["snippet"])[:per_source_limit]
+        status = f"Extraction error: {source['error']}\n" if source["error"] else ""
+        sections.append(
+            f"SOURCE {index}\nTitle: {source['title']}\nURL: {source['url']}\n"
+            f"{status}Evidence: {content}"
+        )
+    return "\n\n".join(sections)
 
-    reader_agent = build_reader_agent()
-    reader_result = reader_agent.invoke(
-        {
-            "messages": [
-                (
-                    "user",
-                    f"Based on the following search results about '{topic}', "
-                    f"pick the most relevant URL and scrape it for deeper content.\n\n"
-                    f"Search Results:\n{state['search_results'][:800]}",
-                )
-            ]
-        }
-    )
 
-    state["scraped_content"] = reader_result["messages"][-1].content
+def run_research_pipeline(topic: str, max_sources: int = 3) -> ResearchState:
+    """Run the complete pipeline and return every stage's structured state."""
+    print("[1/3] Searching for and reading sources...")
+    sources = collect_sources(topic, max_sources)
+    if not sources:
+        raise RuntimeError("The search returned no usable results")
 
-    print("\nscraped content: \n", state["scraped_content"])
+    print(f"[2/3] Writing report from {len(sources)} source(s)...")
+    research = format_research(sources)
+    report = build_writer_chain().invoke({"topic": topic, "research": research})
 
-    # step 3 - writer chain
+    print("[3/3] Reviewing report...")
+    feedback = build_critic_chain().invoke({"report": report, "research": research})
 
-    print("\n" + " =" * 50)
-    print("step 3 - Writer is drafting the report ...")
-    print("=" * 50)
-
-    research_combined = (
-        f"SEARCH RESULTS : \n {state['search_results']} \n\n"
-        f"DETAILED SCRAPED CONTENT : \n {state['scraped_content']}"
-    )
-
-    state["report"] = writer_chain.invoke(
-        {"topic": topic, "research": research_combined}
-    )
-
-    print("\n Final Report\n", state["report"])
-
-    # critic report
-
-    print("\n" + " =" * 50)
-    print("step 4 - critic is reviewing the report ")
-    print("=" * 50)
-
-    state["feedback"] = critic_chain.invoke({"report": state["report"]})
-
-    print("\n critic report \n", state["feedback"])
-
-    return state
+    print("\nREPORT\n")
+    print(report)
+    print("\nEDITORIAL REVIEW\n")
+    print(feedback)
+    return {"topic": topic, "sources": sources, "report": report, "feedback": feedback}

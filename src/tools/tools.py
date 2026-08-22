@@ -1,98 +1,67 @@
+"""Web search and article extraction utilities."""
+
 import re
 
 import requests
 import trafilatura
 from bs4 import BeautifulSoup
 from ddgs import DDGS
-from langchain.tools import tool
 from readability import Document
 
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36"
+)
+MAX_CONTENT_CHARS = 8_000
 
-@tool
-def web_search(query: str) -> list[dict[str, str]]:
-    """Search the web for current information and return the top five results."""
-    return list(DDGS().text(query, max_results=5))
 
+def search_web(query: str, max_results: int = 5) -> list[dict[str, str]]:
+    """Return normalized web search results with title, URL, and snippet."""
+    if not query.strip():
+        raise ValueError("Search query cannot be empty")
 
-@tool
-def scrape_url(url: str) -> str:
-    """
-    Scrape and extract clean readable content from a URL.
-    Uses multiple extraction strategies for better reliability.
-    """
-
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/124.0 Safari/537.36"
-        ),
-        "Accept-Language": "en-US,en;q=0.9",
-        "Referer": "https://www.google.com/",
-    }
-
-    try:
-        # ── Fetch page ─────────────────────────────────────
-        response = requests.get(url, headers=headers, timeout=15)
-
-        response.raise_for_status()
-
-        html = response.text
-
-        # ──────────────────────────────────────────────────
-        # Strategy 1 → trafilatura (BEST for articles/blogs)
-        # ──────────────────────────────────────────────────
-        extracted = trafilatura.extract(
-            html, include_comments=False, include_tables=False
+    raw_results = DDGS().text(query, max_results=max_results)
+    results: list[dict[str, str]] = []
+    for item in raw_results:
+        url = str(item.get("href") or item.get("url") or "").strip()
+        if not url:
+            continue
+        results.append(
+            {
+                "title": str(item.get("title") or "Untitled").strip(),
+                "url": url,
+                "snippet": str(item.get("body") or item.get("snippet") or "").strip(),
+            }
         )
+    return results
 
-        if extracted and len(extracted.strip()) > 200:
-            cleaned = re.sub(r"\s+", " ", extracted)
-            return cleaned[:5000]
 
-        # ──────────────────────────────────────────────────
-        # Strategy 2 → readability
-        # ──────────────────────────────────────────────────
-        doc = Document(html)
-        clean_html = doc.summary()
+def scrape_url(url: str) -> str:
+    """Fetch a web page and extract its main readable text."""
+    if not url.startswith(("http://", "https://")):
+        raise ValueError(f"Unsupported URL: {url}")
 
-        soup = BeautifulSoup(clean_html, "html.parser")
+    response = requests.get(
+        url,
+        headers={"User-Agent": USER_AGENT, "Accept-Language": "en-US,en;q=0.9"},
+        timeout=15,
+    )
+    response.raise_for_status()
+    html = response.text
 
-        for tag in soup(
-            ["script", "style", "nav", "footer", "header", "aside", "form"]
-        ):
-            tag.decompose()
+    extracted = trafilatura.extract(html, include_comments=False, include_tables=False)
+    if not extracted or len(extracted.strip()) < 200:
+        extracted = _soup_text(Document(html).summary())
+    if not extracted or len(extracted.strip()) < 200:
+        extracted = _soup_text(html)
 
-        text = soup.get_text(separator=" ", strip=True)
+    cleaned = re.sub(r"\s+", " ", extracted or "").strip()
+    if not cleaned:
+        raise ValueError("No meaningful text could be extracted")
+    return cleaned[:MAX_CONTENT_CHARS]
 
-        if text and len(text.strip()) > 200:
-            cleaned = re.sub(r"\s+", " ", text)
-            return cleaned[:5000]
 
-        # ──────────────────────────────────────────────────
-        # Strategy 3 → fallback full page extraction
-        # ──────────────────────────────────────────────────
-        soup = BeautifulSoup(html, "html.parser")
-
-        for tag in soup(
-            ["script", "style", "nav", "footer", "header", "aside", "form"]
-        ):
-            tag.decompose()
-
-        text = soup.get_text(separator=" ", strip=True)
-
-        cleaned = re.sub(r"\s+", " ", text)
-
-        if cleaned:
-            return cleaned[:5000]
-
-        return "Could not extract meaningful content from the page."
-
-    except requests.exceptions.Timeout:
-        return "Request timed out while scraping the URL."
-
-    except requests.exceptions.HTTPError as e:
-        return f"HTTP error occurred: {e!s}"
-
-    except Exception as e:
-        return f"Could not scrape URL: {e!s}"
+def _soup_text(html: str) -> str:
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form"]):
+        tag.decompose()
+    return soup.get_text(separator=" ", strip=True)
