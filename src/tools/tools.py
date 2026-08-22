@@ -1,16 +1,17 @@
-from langchain.tools import tool
-from ddgs import DDGS
-from bs4 import BeautifulSoup
-from readability import Document
-import trafilatura
 import re
+
 import requests
+import trafilatura
+from bs4 import BeautifulSoup
+from ddgs import DDGS
+from langchain.tools import tool
+from readability import Document
+
 
 @tool
 def web_search(query: str) -> list[dict[str, str]]:
     """Search the web for current information and return the top five results."""
     return list(DDGS().text(query, max_results=5))
-
 
 
 @tool
@@ -32,11 +33,7 @@ def scrape_url(url: str) -> str:
 
     try:
         # ── Fetch page ─────────────────────────────────────
-        response = requests.get(
-            url,
-            headers=headers,
-            timeout=15
-        )
+        response = requests.get(url, headers=headers, timeout=15)
 
         response.raise_for_status()
 
@@ -46,13 +43,11 @@ def scrape_url(url: str) -> str:
         # Strategy 1 → trafilatura (BEST for articles/blogs)
         # ──────────────────────────────────────────────────
         extracted = trafilatura.extract(
-            html,
-            include_comments=False,
-            include_tables=False
+            html, include_comments=False, include_tables=False
         )
 
         if extracted and len(extracted.strip()) > 200:
-            cleaned = re.sub(r'\s+', ' ', extracted)
+            cleaned = re.sub(r"\s+", " ", extracted)
             return cleaned[:5000]
 
         # ──────────────────────────────────────────────────
@@ -63,21 +58,15 @@ def scrape_url(url: str) -> str:
 
         soup = BeautifulSoup(clean_html, "html.parser")
 
-        for tag in soup([
-            "script",
-            "style",
-            "nav",
-            "footer",
-            "header",
-            "aside",
-            "form"
-        ]):
+        for tag in soup(
+            ["script", "style", "nav", "footer", "header", "aside", "form"]
+        ):
             tag.decompose()
 
         text = soup.get_text(separator=" ", strip=True)
 
         if text and len(text.strip()) > 200:
-            cleaned = re.sub(r'\s+', ' ', text)
+            cleaned = re.sub(r"\s+", " ", text)
             return cleaned[:5000]
 
         # ──────────────────────────────────────────────────
@@ -85,20 +74,14 @@ def scrape_url(url: str) -> str:
         # ──────────────────────────────────────────────────
         soup = BeautifulSoup(html, "html.parser")
 
-        for tag in soup([
-            "script",
-            "style",
-            "nav",
-            "footer",
-            "header",
-            "aside",
-            "form"
-        ]):
+        for tag in soup(
+            ["script", "style", "nav", "footer", "header", "aside", "form"]
+        ):
             tag.decompose()
 
         text = soup.get_text(separator=" ", strip=True)
 
-        cleaned = re.sub(r'\s+', ' ', text)
+        cleaned = re.sub(r"\s+", " ", text)
 
         if cleaned:
             return cleaned[:5000]
@@ -109,7 +92,7 @@ def scrape_url(url: str) -> str:
         return "Request timed out while scraping the URL."
 
     except requests.exceptions.HTTPError as e:
-        return f"HTTP error occurred: {str(e)}"
+        return f"HTTP error occurred: {e!s}"
 
     except Exception as e:
-        return f"Could not scrape URL: {str(e)}"
+        return f"Could not scrape URL: {e!s}"
